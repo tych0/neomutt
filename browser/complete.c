@@ -40,6 +40,62 @@
 #include "muttlib.h"
 
 /**
+ * complete_mailbox_name - Try to complete a named-mailbox alias
+ * @param cd      Completion Data
+ * @param buf     Buffer containing the user's input
+ * @param numtabs Number of times the user has hit 'tab'
+ * @retval  1 Success, a match
+ * @retval  0 Error, no match
+ */
+static int complete_mailbox_name(struct CompletionData *cd, struct Buffer *buf, int numtabs)
+{
+  /* first TAB. Collect all the matches */
+  if (numtabs == 1)
+  {
+    cd->num_matched = 0;
+    mutt_str_copy(cd->user_typed, buf_string(buf), sizeof(cd->user_typed));
+    memset(cd->match_list, 0, cd->match_list_len * sizeof(const char *));
+    memset(cd->completed, 0, sizeof(cd->completed));
+
+    struct MailboxArray ma = neomutt_mailboxes_get(NeoMutt, MUTT_MAILBOX_ANY);
+    struct Mailbox **mp = NULL;
+    ARRAY_FOREACH(mp, &ma)
+    {
+      if ((*mp)->name)
+        candidate(cd, cd->user_typed, (*mp)->name, cd->completed, sizeof(cd->completed));
+    }
+    ARRAY_FREE(&ma);
+
+    matches_ensure_morespace(cd, cd->num_matched);
+    cd->match_list[cd->num_matched++] = cd->user_typed;
+
+    /* All matches are stored. Longest non-ambiguous string is ""
+     * i.e. don't change 'buf'. Fake successful return this time */
+    if (cd->user_typed[0] == '\0')
+      return 1;
+  }
+
+  if ((cd->completed[0] == '\0') && (cd->user_typed[0] != '\0'))
+    return 0;
+
+  /* cd->num_matched will _always_ be at least 1 since the initial
+   * user-typed string is always stored */
+  if ((numtabs == 1) && (cd->num_matched == 2))
+  {
+    snprintf(cd->completed, sizeof(cd->completed), "%s", cd->match_list[0]);
+  }
+  else if ((numtabs > 1) && (cd->num_matched > 2))
+  {
+    /* cycle through all the matches */
+    snprintf(cd->completed, sizeof(cd->completed), "%s",
+             cd->match_list[(numtabs - 2) % cd->num_matched]);
+  }
+
+  buf_strcpy(buf, cd->completed);
+  return 1;
+}
+
+/**
  * complete_file_mbox - Complete a Mailbox - Implements CompleteOps::complete() - @ingroup compapi_complete
  */
 enum FunctionRetval complete_file_mbox(struct EnterWindowData *wdata, int op)
@@ -91,6 +147,18 @@ enum FunctionRetval complete_file_mbox(struct EnterWindowData *wdata, int op)
     return FR_CONTINUE;
   }
 
+  /* Try named-mailbox alias completion first */
+  if (complete_mailbox_name(wdata->cd, wdata->buffer, wdata->tabs) == 1)
+  {
+    wdata->templen = wdata->state->lastchar;
+    MUTT_MEM_REALLOC(&wdata->tempbuf, wdata->templen, wchar_t);
+    if (wdata->tempbuf)
+      wmemcpy(wdata->tempbuf, wdata->state->wbuf, wdata->templen);
+    replace_part(wdata->state, 0, buf_string(wdata->buffer));
+    return rc;
+  }
+
+  /* Fall back to filesystem path completion */
   if (mutt_complete(wdata->cd, wdata->buffer) == 0)
   {
     wdata->templen = wdata->state->lastchar;
